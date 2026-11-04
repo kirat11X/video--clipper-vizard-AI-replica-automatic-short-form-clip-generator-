@@ -122,34 +122,51 @@ def _configure_cuda_runtime() -> None:
         pass
 
 class AudioTranscriber:
-    def __init__(self, model_size="large-v3", device="cpu", compute_type="int8"):
+    def __init__(self, model_size="small", device="cpu", compute_type="int8"):
         """
-        Initializes the Whisper model.
+        Initializes the Whisper model with memory-safe defaults.
         
         Args:
-            model_size (str): 'tiny', 'base', 'small', 'medium', 'large-v2'.
-                              'small' is a good balance for testing.
-                              'medium' or ';' recommended for final production.
+            model_size (str): 'tiny', 'base', 'small', 'medium', 'large-v3'.
+                              'small' is the recommended balanced default.
             device (str): 'cuda' if you have an NVIDIA GPU, else 'cpu'.
             compute_type (str): 'float16' for GPU, 'int8' for CPU.
         """
+        self.device = device
         if device == "cuda":
             _configure_cuda_runtime()
 
-        print(f"🧠 Loading Whisper model: {model_size} on {device}...")
+        cpu_threads = min(4, os.cpu_count() or 4) if device == "cpu" else 0
+        print(f"🧠 Loading Whisper model: {model_size} on {device} (cpu_threads: {cpu_threads or 'default'})...")
         try:
-            # Import here so LD_LIBRARY_PATH changes (above) can take effect before
-            # any GPU backend attempts to dlopen CUDA/cuDNN libraries.
             from faster_whisper import WhisperModel
-            self.model = WhisperModel(model_size, device=device, compute_type=compute_type)
+            self.model = WhisperModel(
+                model_size,
+                device=device,
+                compute_type=compute_type,
+                cpu_threads=cpu_threads,
+                num_workers=1,
+            )
             print("✅ Model loaded successfully.")
         except Exception as e:
-            print(f"❌ Error loading model: {e}")
-            raise
+            if model_size not in ("base", "small") and device == "cpu":
+                print(f"⚠️ Failed to load {model_size} ({e}). Falling back to 'small' for memory safety...")
+                model_size = "small"
+                self.model = WhisperModel(
+                    model_size,
+                    device="cpu",
+                    compute_type="int8",
+                    cpu_threads=cpu_threads,
+                    num_workers=1,
+                )
+                print("✅ Fallback model 'small' loaded successfully.")
+            else:
+                print(f"❌ Error loading model: {e}")
+                raise
 
     def transcribe(self, audio_path, language=None, beam_size=5):
         """
-        Transcribes audio and extracts word-level timestamps.
+        Transcribes audio and extracts word-level timestamps with VAD filtering.
         
         Args:
             audio_path (str): Path to the .wav file.
@@ -157,32 +174,31 @@ class AudioTranscriber:
         Returns:
             dict: Structured data containing full text and word segments.
         """
-        print(f"🎙️  Transcribing audio: {audio_path} (this may take a moment)...")
+        import gc
+        effective_beam = min(beam_size, 2) if self.device == "cpu" else beam_size
+        print(f"🎙️  Transcribing audio: {audio_path} (beam_size={effective_beam}, vad_filter=True)...")
         
-        # Run transcription with word_timestamps=True (CRITICAL for clipping)
+        # Run transcription with word_timestamps=True and vad_filter=True
         segments, info = self.model.transcribe(
             str(audio_path), 
             word_timestamps=True,
-            beam_size=beam_size,
+            beam_size=effective_beam,
+            vad_filter=True,
             language=language or None,  # None = auto-detect
         )
 
-        # Process generator into a list
-        # We need to iterate through segments to get the data
         full_transcript = []
         words_data = []
 
         print(f"   Detected language: {info.language} (Probability: {info.language_probability:.2f})")
 
-        for segment in segments:
-            # Store full sentence segments
+        for i, segment in enumerate(segments):
             full_transcript.append({
                 "start": segment.start,
                 "end": segment.end,
                 "text": segment.text.strip()
             })
             
-            # Store individual words (Critical for 'kinetic typography' and precise cuts)
             if segment.words:
                 for word in segment.words:
                     words_data.append({
@@ -192,9 +208,16 @@ class AudioTranscriber:
                         "score": word.probability
                     })
 
+            if i % 25 == 0:
+                pct = (segment.end / max(1.0, info.duration)) * 100.0
+                print(f"   ⏳ Transcribed {segment.end:.1f}s / {info.duration:.1f}s ({pct:.1f}%)", flush=True)
+
+            if i % 100 == 0:
+                gc.collect()
+
         result = {
             "language": info.language,
-            "language_probability": info.language_probability, # Added metadata
+            "language_probability": info.language_probability,
             "duration": info.duration,
             "segments": full_transcript,
             "words": words_data
@@ -214,7 +237,7 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--workspace", default="pipeline_data")
-    parser.add_argument("--model", default="large-v3", help="tiny | base | small | medium | large-v3")
+    parser.add_argument("--model", default="small", help="tiny | base | small | medium | large-v3 (default: small)")
     parser.add_argument("--language", default=None, help="Language code (e.g. hi, en); omit to auto-detect")
     parser.add_argument("--device", default="auto", choices=["auto", "cuda", "cpu"])
     parser.add_argument("--beam-size", type=int, default=5)

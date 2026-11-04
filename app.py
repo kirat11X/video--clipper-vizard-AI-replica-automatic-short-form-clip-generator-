@@ -104,7 +104,7 @@ def render_options_from_state():
     return opts
 
 
-AN_DEFAULTS = {"whisper_model": "large-v3", "language": "", "device": "auto", "vol_weight": 0.6,
+AN_DEFAULTS = {"whisper_model": "small", "language": "", "device": "auto", "vol_weight": 0.6,
                "hooks": False, "height_cap": "1080p (recommended)"}
 
 
@@ -342,7 +342,7 @@ def tab_auto_clip(ws):
 
         with st.expander("⚙️ Advanced Options (Optional)", expanded=False):
             a1, a2 = st.columns(2)
-            model = a1.selectbox("Whisper model", ce.WHISPER_MODELS, index=ce.WHISPER_MODELS.index("large-v3") if "large-v3" in ce.WHISPER_MODELS else 0, key="quick_model")
+            model = a1.selectbox("Whisper model", ce.WHISPER_MODELS, index=ce.WHISPER_MODELS.index("small") if "small" in ce.WHISPER_MODELS else 0, key="quick_model", help="small is recommended for fast, memory-safe transcription.")
             lang = a2.selectbox("Language", LANGUAGES, format_func=lambda x: x or "Auto-detect", key="quick_lang")
             use_hooks = st.checkbox("Enable Hook LLM (Qwen2.5) for viral hook detection", value=False, key="quick_hooks")
             burn_captions = st.checkbox("Burn in animated captions", value=True, key="quick_captions")
