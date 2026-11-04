@@ -287,7 +287,6 @@ def sidebar():
         if st.button("Create project", disabled=not name.strip()):
             path = ce.create_project(name)
             ss["project"] = path.name
-            ss["new_project_name"] = ""
             st.rerun()
         projects = ce.list_projects()
 
@@ -309,6 +308,112 @@ def sidebar():
 
 
 # =========================================================================== tabs
+
+def tab_auto_clip(ws):
+    busy = any_job_running(ws)
+    st.subheader("⚡ 1-Click Auto Short Generator")
+    st.caption("Paste a YouTube link or upload a video. The pipeline handles everything: audio extraction, Whisper transcription, multimodal scoring, vertical framing, burned-in subtitles, and final MP4 export.")
+
+    left, right = st.columns([1, 1], gap="large")
+
+    with left:
+        st.markdown("### 1. Provide Video")
+        mode = st.radio("Input method", ["YouTube Link", "Upload Video File"], horizontal=True, key="quick_input_mode")
+        source = None
+        ready = False
+
+        if mode == "YouTube Link":
+            yt_url = st.text_input("YouTube URL", key="quick_yt_url", placeholder="https://www.youtube.com/watch?v=...")
+            ready = bool(yt_url.strip())
+            source = {"type": "url", "url": yt_url.strip(), "max_height": 1080}
+        else:
+            up_file = st.file_uploader("Upload video file (.mp4, .mov, .mkv, .webm)", type=["mp4", "mov", "mkv", "webm", "avi"], key="quick_up_file")
+            ready = up_file is not None
+            source = {"type": "upload", "file": up_file}
+
+        st.markdown("### 2. Auto-Clipper Settings")
+        c1, c2 = st.columns(2)
+        genre = c1.selectbox("Content Genre", ce.genre_names(), index=ce.genre_names().index("podcast") if "podcast" in ce.genre_names() else 0, key="quick_genre")
+        platform = c2.selectbox("Target Platform", ["shorts", "reels", "tiktok"], format_func=lambda x: {"shorts": "YouTube Shorts (9:16)", "reels": "Instagram Reels (9:16)", "tiktok": "TikTok (9:16)"}[x], key="quick_platform")
+
+        c1, c2 = st.columns(2)
+        num_clips = c1.slider("Max clips to produce", 1, 10, 3, key="quick_max_clips")
+        layout = c2.selectbox("Framing layout", ["fit_blur", "fill_crop"], format_func=lambda x: {"fit_blur": "Blurred background (recommended)", "fill_crop": "Crop-to-fill"}[x], key="quick_layout")
+
+        with st.expander("⚙️ Advanced Options (Optional)", expanded=False):
+            a1, a2 = st.columns(2)
+            model = a1.selectbox("Whisper model", ce.WHISPER_MODELS, index=ce.WHISPER_MODELS.index("large-v3") if "large-v3" in ce.WHISPER_MODELS else 0, key="quick_model")
+            lang = a2.selectbox("Language", LANGUAGES, format_func=lambda x: x or "Auto-detect", key="quick_lang")
+            use_hooks = st.checkbox("Enable Hook LLM (Qwen2.5) for viral hook detection", value=False, key="quick_hooks")
+            burn_captions = st.checkbox("Burn in animated captions", value=True, key="quick_captions")
+            norm_audio = st.checkbox("Normalize audio loudness (-16 LUFS)", value=True, key="quick_norm")
+
+        start_btn = st.button("🚀 Process Video & Generate Shorts", type="primary", disabled=busy or not ready, width="stretch")
+
+        if start_btn:
+            cfg = {
+                "whisper_model": model,
+                "language": lang or None,
+                "device": "auto",
+                "vol_weight": 0.6,
+                "hooks": use_hooks,
+                "preset": genre,
+                "platform": platform,
+                "max_clips": num_clips,
+                "force": ["ingest", "transcribe", "audio", "text", "visual", "hooks", "signals", "rank", "render"],
+                "render": {
+                    "layout": layout,
+                    "captions": burn_captions,
+                    "normalize_audio": norm_audio,
+                },
+            }
+
+            if source["type"] == "upload":
+                (ws / "video").mkdir(parents=True, exist_ok=True)
+                for old in (ws / "video").glob("input_video.*"):
+                    old.unlink()
+                dest = ws / "video" / f"input_video{Path(source['file'].name).suffix.lower()}"
+                with open(dest, "wb") as f:
+                    shutil.copyfileobj(source["file"], f)
+                cfg["source"] = {"type": "file", "path": str(dest)}
+            else:
+                cfg["source"] = source
+
+            for stale in ("final_clips.json", "suggested_clips.json"):
+                (ws / stale).unlink(missing_ok=True)
+            ss["final_base"] = pd.DataFrame(columns=ce.FINAL_COLUMNS)
+            ss["final_current"] = ss["final_base"].copy()
+            ss["final_ver"] += 1
+
+            ce.start_job(ws, "full", cfg)
+            st.rerun()
+
+    with right:
+        st.markdown("### 3. Progress & Live Status")
+        job_panel(ws, "full")
+
+        runs = ce.render_runs(ws)
+        if runs:
+            st.divider()
+            st.markdown("### 4. Generated Shorts 🎉")
+            label, files = runs[0]
+            st.success(f"Latest batch: {len(files)} short(s) generated!")
+
+            def make_zip(files=files):
+                buf = io.BytesIO()
+                with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:
+                    for f in files:
+                        z.write(f, f.name)
+                return buf.getvalue()
+
+            st.download_button("⬇ Download All Shorts (.zip)", make_zip, file_name=f"{ws.name}_{label}.zip", mime="application/zip", key="quick_zip_download")
+
+            for i, f in enumerate(files):
+                with st.container(border=True):
+                    st.markdown(f"**Clip #{i+1} · {f.name}** ({f.stat().st_size / 1e6:.1f} MB)")
+                    st.video(f.read_bytes() if f.stat().st_size < 60e6 else str(f), format="video/mp4")
+                    st.download_button(f"⬇ Download Clip #{i+1}", f.read_bytes() if f.stat().st_size < 60e6 else f.open("rb"), file_name=f.name, mime="video/mp4", key=f"quick_dl_{f.name}")
+
 
 def tab_source(ws):
     status = ce.workspace_status(ws)
@@ -720,7 +825,9 @@ def main():
         segments = cached_segments(str(ws), mtime(ws / "transcription.json"))
         picks = rank["picks"]
 
-    t1, t2, t3, t4 = st.tabs(["① Source & Analyze", "② Signals & Transcript", "③ Score & Clips", "④ Render & Export"])
+    t0, t1, t2, t3, t4 = st.tabs(["⚡ 1-Click Auto Short Generator", "① Source & Analyze", "② Signals & Transcript", "③ Score & Clips", "④ Render & Export"])
+    with t0:
+        tab_auto_clip(ws)
     with t1:
         tab_source(ws)
     with t2:

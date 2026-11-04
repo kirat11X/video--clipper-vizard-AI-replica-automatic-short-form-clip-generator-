@@ -68,7 +68,8 @@ class Job:
             m = pat.search(raw)
             if m and sid:
                 i, n = int(m.group(1)), max(1, int(m.group(2)))
-                self.state["progress"] = i / n
+                done = sum(1 for x in self.state["steps"] if x["state"] in ("done", "skipped"))
+                self.state["progress"] = min(1.0, (done + (i / n)) / max(1, len(self.state["steps"])))
                 self.step(sid)["note"] = f"{i}/{n} clips"
                 self.write()
         code = self.child.wait()
@@ -147,17 +148,112 @@ def render(job, ws, cfg):
     job.set_step("render", "done", f"saved to {out_dir.name}")
 
 
+def full(job, ws, cfg):
+    """End-to-end autonomous pipeline: Ingest -> Transcribe -> Analyze -> Rank -> Render."""
+    import pandas as pd
+    from video_renderer import DEFAULT_OPTIONS
+
+    # 1. Run all analyze steps (ingest, transcribe, audio, text, visual, hooks, signals)
+    analyze(job, ws, cfg)
+
+    # 2. Score & select clips
+    job.set_step("rank", "running")
+    sig = ws / "signals.csv"
+    if not sig.exists():
+        job.set_step("rank", "failed", "signals.csv missing")
+        raise RuntimeError("Candidate signals could not be generated.")
+
+    preset = cfg.get("preset", "podcast")
+    platform = cfg.get("platform", "shorts")
+    max_clips = int(cfg.get("max_clips", 3))
+
+    weights = ce.preset_weights(preset)
+    min_score = ce.default_min_score(preset) if preset in ce.genre_names() else 0.25
+    min_len, max_len = ce.platform_defaults(platform)
+
+    scoring_settings = {
+        "preset": preset,
+        "platform": platform,
+        "weights": weights,
+        "min_score": float(cfg.get("min_score", min_score)),
+        "min_len": float(cfg.get("min_len", min_len)),
+        "max_len": float(cfg.get("max_len", max_len)),
+        "min_spacing": float(cfg.get("min_spacing", 20.0)),
+        "max_clips": max_clips,
+        "allow_overlap": False,
+        "platform_bias": True,
+    }
+
+    windows = ce.read_windows(str(sig))
+    pool = ce.score_candidates(windows, scoring_settings)
+    picks = ce.select_clips(pool, scoring_settings)
+
+    # Fallback if no clips passed cutoff: pick top N moments so user always gets output
+    if not picks and pool:
+        sorted_pool = sorted(pool, key=lambda w: w.get("score", 0), reverse=True)
+        fallback = []
+        for cand in sorted_pool:
+            if not any(abs(cand["start"] - f["start"]) < 15.0 for f in fallback):
+                fallback.append(cand)
+            if len(fallback) >= max_clips:
+                break
+        picks = fallback
+
+    if not picks:
+        job.set_step("rank", "failed", "No candidate clips found")
+        raise RuntimeError("No candidate moments found in the video.")
+
+    final_clips = []
+    for i, p in enumerate(picks):
+        final_clips.append({
+            "keep": True,
+            "start": round(p["start"], 2),
+            "end": round(p["end"], 2),
+            "name": f"clip_{i+1}",
+            "score": round(p.get("score", 0.0), 2),
+        })
+
+    df_final = pd.DataFrame(final_clips)
+    ce.save_final_clips(ws, df_final)
+    ce.save_json(ws / "suggested_clips.json", [{"start": c["start"], "end": c["end"], "score": c["score"]} for c in final_clips])
+    job.set_step("rank", "done", f"selected {len(final_clips)} top clip(s)")
+
+    # 3. Render shorts
+    job.set_step("render", "running")
+    run_dir = ws / "shorts" / f"run_{time.strftime('%Y%m%d_%H%M%S')}"
+    run_dir.mkdir(parents=True, exist_ok=True)
+
+    render_opts = {**DEFAULT_OPTIONS, **cfg.get("render", {})}
+    ce.save_json(ws / "render_options.json", render_opts)
+    ce.save_json(ws / "render_clips.json", final_clips)
+
+    code = job.run([PY, "video_renderer.py", "--workspace", str(ws), "--clips", str(ws / "render_clips.json"),
+                    "--options", str(ws / "render_options.json"), "--out-dir", str(run_dir)], "render")
+    if code != 0:
+        job.set_step("render", "failed", "rendering process failed")
+        raise RuntimeError("Video rendering failed. Check job.log for details.")
+
+    job.set_step("render", "done", f"saved {len(final_clips)} shorts to {run_dir.name}")
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("kind", choices=["analyze", "render"])
+    ap.add_argument("kind", choices=["analyze", "render", "full"])
     ap.add_argument("--workspace", required=True)
     ap.add_argument("--config", required=True)
     args = ap.parse_args()
 
     ws = Path(args.workspace).resolve()
     cfg = ce.load_json(args.config, {})
-    steps = ([(sid, label) for sid, (label, _) in ce.ANALYZE_STEPS.items()]
-             if args.kind == "analyze" else [("render", "Render clips")])
+    if args.kind == "analyze":
+        steps = [(sid, label) for sid, (label, _) in ce.ANALYZE_STEPS.items()]
+    elif args.kind == "render":
+        steps = [("render", "Render clips")]
+    else:  # full
+        steps = [(sid, label) for sid, (label, _) in ce.ANALYZE_STEPS.items()] + [
+            ("rank", "Score & select best clips"),
+            ("render", "Render vertical shorts"),
+        ]
     job = Job(ws, args.kind, steps)
 
     def on_term(signum, frame):
@@ -170,7 +266,12 @@ def main():
 
     print(f"[{datetime.datetime.now():%H:%M:%S}] {args.kind} job started in {ws}", flush=True)
     try:
-        (analyze if args.kind == "analyze" else render)(job, ws, cfg)
+        if args.kind == "analyze":
+            analyze(job, ws, cfg)
+        elif args.kind == "render":
+            render(job, ws, cfg)
+        elif args.kind == "full":
+            full(job, ws, cfg)
     except Exception as e:  # noqa: BLE001 - surfaced to the UI
         print(f"\n❌ {e}", flush=True)
         job.finish("failed", str(e))
