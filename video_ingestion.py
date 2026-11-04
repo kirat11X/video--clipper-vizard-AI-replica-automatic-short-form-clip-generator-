@@ -95,6 +95,23 @@ class VideoIngestor:
             # This allows the caller (worker/job queue) to handle the failure
             raise RuntimeError(f"Download failed: {e}")
 
+    # Outputs of the analysis steps. A step is considered done when its file exists, so these must
+    # go as soon as the source video changes.
+    DERIVED_FILES = [
+        "transcription.json", "audio_analysis.json", "semantic_analysis.json", "visual_analysis.json",
+        "hook_analysis.json", "signals.csv", "suggested_clips.json", "final_clips.json",
+    ]
+
+    def clear_derived(self):
+        """Removes frames, audio and analysis outputs left over from an earlier video."""
+        for f in self.frames_dir.glob("*.jpg"):
+            f.unlink()
+        for f in self.audio_dir.glob("*"):
+            if f.is_file():
+                f.unlink()
+        for name in self.DERIVED_FILES:
+            (self.base_dir / name).unlink(missing_ok=True)
+
     def extract_audio(self, video_path):
         """
         Extracts audio from video to WAV format (16kHz mono).
@@ -174,7 +191,10 @@ class VideoIngestor:
         video_path = download_result["video_path"]
         duration = download_result["duration"]
         title = download_result["title"]
-        
+
+        # Anything derived from a previous video in this workspace is now wrong.
+        self.clear_derived()
+
         # 2. Extract Audio (Critical for Whisper)
         audio_path = self.extract_audio(video_path)
         

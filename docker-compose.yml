@@ -6,17 +6,21 @@
 # Add `-f docker-compose.gpu.yml` for an NVIDIA GPU.
 services:
   clipper:
+    image: video-clipper:latest
     build: .
-    command: ["--url", "${VIDEO_URL:?set VIDEO_URL}"]
+    command: ["--url", "${VIDEO_URL:-}"]
     volumes:
+      - .:/app
       - ./pipeline_data:/app/pipeline_data
       - models:/models
   ui:
+    image: video-clipper:latest
     build: .
     entrypoint: ["streamlit", "run", "app.py", "--server.port=8501", "--server.address=0.0.0.0"]
     ports:
       - "8503:8501"
     volumes:
+      - .:/app
       - ./projects:/app/projects
       - ./pipeline_data:/app/pipeline_data
       - models:/models

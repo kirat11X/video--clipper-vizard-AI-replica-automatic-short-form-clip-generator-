@@ -140,7 +140,8 @@ class PipelineOrchestrator:
                 
                 # --- HOOK FUSION ---
                 llm_hook = get_hook_score_at(t_start, t_end)
-                base_semantic = best_match.get('semantic_score', 0.0) if novelty > 0 else best_match.get('semantic_score', 0.0)
+                # text_analysis.py writes the semantic score under "score".
+                base_semantic = best_match.get('score', 0.0)
                 
                 # Boost: 1.0 + (0.4 * hook_score)
                 hook_boost = 1.0 + (0.4 * llm_hook)
