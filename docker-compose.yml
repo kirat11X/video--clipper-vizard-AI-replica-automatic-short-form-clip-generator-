@@ -10,8 +10,8 @@ services:
     build: .
     command: ["--url", "${VIDEO_URL:-}"]
     volumes:
-      - .:/app
-      - ./pipeline_data:/app/pipeline_data
+      - .:/app:z
+      - ./pipeline_data:/app/pipeline_data:z
       - models:/models
   ui:
     image: video-clipper:latest
@@ -20,9 +20,9 @@ services:
     ports:
       - "8503:8501"
     volumes:
-      - .:/app
-      - ./projects:/app/projects
-      - ./pipeline_data:/app/pipeline_data
+      - .:/app:z
+      - ./projects:/app/projects:z
+      - ./pipeline_data:/app/pipeline_data:z
       - models:/models
 volumes:
   models:
