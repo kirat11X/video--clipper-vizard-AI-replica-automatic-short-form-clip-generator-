@@ -351,6 +351,12 @@ def tab_auto_clip(ws):
         start_btn = st.button("🚀 Process Video & Generate Shorts", type="primary", disabled=busy or not ready, width="stretch")
 
         if start_btn:
+            # If the video already exists in the workspace and source URL hasn't changed, reuse analysis
+            current_vid = ce.find_video(ws)
+            old_cfg = ce.load_json(ws / "job_cfg_full.json", {})
+            is_same_url = (source["type"] == "url" and current_vid and old_cfg.get("source", {}).get("url") == source.get("url"))
+            force_steps = ["rank", "render"] if is_same_url else ["ingest"]
+
             cfg = {
                 "whisper_model": model,
                 "language": lang or None,
@@ -360,7 +366,7 @@ def tab_auto_clip(ws):
                 "preset": genre,
                 "platform": platform,
                 "max_clips": num_clips,
-                "force": ["ingest", "transcribe", "audio", "text", "visual", "hooks", "signals", "rank", "render"],
+                "force": force_steps,
                 "render": {
                     "layout": layout,
                     "captions": burn_captions,

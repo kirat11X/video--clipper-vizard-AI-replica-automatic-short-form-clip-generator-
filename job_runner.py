@@ -103,7 +103,7 @@ def analyze(job, ws, cfg):
         "hooks": lambda: [PY, "hook_detector.py", "--workspace", ws],
     }
 
-    for sid, _ in [(s["id"], s["label"]) for s in job.state["steps"]]:
+    for sid, (label, _) in ce.ANALYZE_STEPS.items():
         if sid == "ingest" and src["type"] == "existing":
             if ce.find_video(ws) is None:
                 raise RuntimeError("This project has no video yet. Upload a file or paste a URL.")
@@ -190,6 +190,18 @@ def full(job, ws, cfg):
 
     # Fallback if no clips passed cutoff: pick top N moments so user always gets output
     if not picks and pool:
+        sorted_pool = sorted(pool, key=lambda w: w.get("score", 0), reverse=True)
+        fallback = []
+        for cand in sorted_pool:
+            if not any(abs(cand["start"] - f["start"]) < 15.0 for f in fallback):
+                fallback.append(cand)
+            if len(fallback) >= max_clips:
+                break
+        picks = fallback
+
+    if not picks and windows:
+        fallback_settings = {**scoring_settings, "min_len": 5.0, "max_len": 90.0, "min_score": 0.0}
+        pool = ce.score_candidates(windows, fallback_settings)
         sorted_pool = sorted(pool, key=lambda w: w.get("score", 0), reverse=True)
         fallback = []
         for cand in sorted_pool:
